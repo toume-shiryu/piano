@@ -91,6 +91,15 @@
   #modeBtn{flex:0 0 auto; font-size:14px; padding:5px 8px;}
   #closeBtn{width:100%; margin-top:10px;}
 
+  /* ---- 曲リスト(追加した曲はこの端末の中だけに保存) ---- */
+  #songList{display:flex; flex-direction:column; gap:5px; margin:2px 0 4px;}
+  #songList .song{display:flex; gap:5px;}
+  #songList .pick{flex:1 1 auto; min-width:0; text-align:left; padding:9px 10px;
+                  overflow:hidden; text-overflow:ellipsis;}
+  #songList .del{flex:0 0 auto; color:var(--ink-sub); padding:9px 11px;}
+  #songList .del.armed{color:#fff; background:var(--hit); border-color:var(--hit);}
+  #panel .hint{font-size:10px; color:var(--ink-sub); line-height:1.5; margin:0 0 2px;}
+
   #note{font-size:10px; color:var(--ink-sub); line-height:1.55; margin-top:10px;
         border-top:1px solid var(--panel-edge); padding-top:8px;}
   #toast{
@@ -123,8 +132,10 @@
   <aside id="panel" aria-label="設定">
     <h2 id="pTitle">読み込み中…</h2>
     <div class="meta" id="pMeta"></div>
-    <div class="row"><button id="openBtn" style="flex:1">楽譜を開く (.mxl / .musicxml)</button></div>
-    <input type="file" id="fileInput" accept=".mxl,.xml,.musicxml" hidden>
+    <div id="songList" aria-label="曲"></div>
+    <div class="row"><button id="openBtn" style="flex:1">＋ 曲を追加 (.mxl / .musicxml)</button></div>
+    <input type="file" id="fileInput" hidden>
+    <div class="hint">追加した曲はこの端末の中だけに保存されます(公開ページには載りません)。</div>
 
     <div class="divider"></div>
 
@@ -235,8 +246,12 @@ function parseMusicXML(xmlText){
       throw new Error("timewise形式には未対応です。MuseScore等でpartwise形式で書き出してください");
     throw new Error("MusicXMLが見つかりません");
   }
+  // 題名: work-title → movement-title → 楽譜の上に書いた題名(credit-type="title")の順で探す
+  const creditTitle=[...doc.querySelectorAll("credit")]
+    .find(cr=>[...cr.querySelectorAll("credit-type")].some(t=>t.textContent.trim()==="title"))
+    ?.querySelector("credit-words")?.textContent;
   const title=(doc.querySelector("work > work-title")?.textContent
-            || doc.querySelector("movement-title")?.textContent || "").trim();
+            || doc.querySelector("movement-title")?.textContent || creditTitle || "").trim();
 
   const parts=[...root.querySelectorAll(":scope > part")];
   const rawNotes=[], tempoEvents=[], measuresQ=[];
@@ -1609,6 +1624,7 @@ const state={
   flash:null,
   loopA:null, loopB:null, schedIdx:0, maxDur:1, kb:null, seeking:false,
   viewMode:"fall", staffLabel:"after", staffZoom:1,     // 画面: fall=鍵盤 / both=両方 / staff=五線譜
+  songId:null,                                          // 曲リストで選ばれている曲
 };
 // 画面の切り替えと五線譜の設定は端末に覚えておく(次に開いたときも同じ表示で始まる)
 const PREF_KEY="pianofall.view.v1";
@@ -1662,19 +1678,121 @@ function loadSong(parsed,displayTitle){
 async function loadEmbedded(){
   try{
     loadSong(parseMusicXML(await gunzipToText(b64ToBytes(EMBEDDED_XML_GZ_B64))),EMBEDDED_TITLE);
+    state.songId=BUILTIN_ID; return true;
   }catch(e){
     console.error(e);
     $("pTitle").textContent="楽譜を開いてください";
     toast("内蔵曲を読み込めませんでした。⚙から楽譜を開いてください",5000);
+    return false;
   }
+}
+
+// ---------- 曲リスト ----------
+// 「曲を追加」で開いた楽譜は、この端末の localStorage にだけ保存する(公開ページには載らない)。
+// XML は gzip で縮めて保存する。次に開いたときは、最後に選んでいた曲から始まる。
+const LIB_KEY="pianofall.songs.v1", LAST_KEY="pianofall.last.v1", BUILTIN_ID="builtin";
+function libList(){
+  try{
+    const a=JSON.parse(localStorage.getItem(LIB_KEY)||"[]");
+    return Array.isArray(a)?a.filter(s=>s&&s.id&&s.title&&(s.gz||s.xml)):[];
+  }catch(e){ return []; }
+}
+function libWrite(list){ localStorage.setItem(LIB_KEY,JSON.stringify(list)); }   // 容量オーバーなら例外
+function rememberLast(id){ try{ localStorage.setItem(LAST_KEY,id); }catch(e){} }
+function bytesToB64(bytes){
+  let s="";
+  for(let i=0;i<bytes.length;i+=0x8000) s+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x8000));
+  return btoa(s);
+}
+async function packXML(xml){
+  if(typeof CompressionStream==="undefined") return {xml};
+  const buf=await new Response(new Blob([xml]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  return {gz:bytesToB64(new Uint8Array(buf))};
+}
+async function unpackXML(entry){
+  return entry.gz?await gunzipToText(b64ToBytes(entry.gz)):entry.xml;
+}
+// 同じ題名の曲は上書きして、リストに二重に並ばないようにする
+async function libAdd(title,xml){
+  const list=libList(), old=list.find(s=>s.title===title);
+  const id=old?old.id:"s"+Date.now().toString(36);
+  const entry={id,title,added:Date.now(),...(await packXML(xml))};
+  libWrite([...list.filter(s=>s.id!==id),entry]);
+  return id;
+}
+function libRemove(id){ libWrite(libList().filter(s=>s.id!==id)); }
+
+function renderSongList(){
+  const box=$("songList"); box.textContent="";
+  const items=[{id:BUILTIN_ID,title:EMBEDDED_TITLE,builtin:true},...libList()];
+  for(const s of items){
+    const row=document.createElement("div"); row.className="song";
+    const pick=document.createElement("button");
+    pick.className="pick"+(state.songId===s.id?" on":""); pick.textContent=s.title;
+    pick.addEventListener("click",()=>openSong(s.id));
+    row.appendChild(pick);
+    if(!s.builtin){
+      const del=document.createElement("button");
+      del.className="del"; del.textContent="✕"; del.setAttribute("aria-label",s.title+" を削除");
+      del.addEventListener("click",()=>{
+        if(!del.classList.contains("armed")){          // 1回目は確認だけ、続けてもう1回で削除
+          del.classList.add("armed"); del.textContent="削除";
+          setTimeout(()=>{ if(del.isConnected){ del.classList.remove("armed"); del.textContent="✕"; } },3000);
+          return;
+        }
+        try{ libRemove(s.id); }catch(e){}
+        if(state.songId===s.id) rememberLast(BUILTIN_ID);
+        renderSongList(); toast("「"+s.title+"」を曲リストから消しました");
+      });
+      row.appendChild(del);
+    }
+    box.appendChild(row);
+  }
+}
+
+async function openSong(id){
+  if(id===BUILTIN_ID){
+    if(await loadEmbedded()) rememberLast(BUILTIN_ID);
+  }else{
+    const s=libList().find(x=>x.id===id);
+    if(!s){ renderSongList(); return; }
+    try{
+      loadSong(parseMusicXML(await unpackXML(s)),s.title);
+      state.songId=id; rememberLast(id);
+    }catch(e){ console.error(e); toast("読み込めませんでした: "+e.message,4500); }
+  }
+  renderSongList(); $("panel").classList.remove("open");
+}
+
+async function startApp(){
+  let last=null; try{ last=localStorage.getItem(LAST_KEY); }catch(e){}
+  const s=(last&&last!==BUILTIN_ID)?libList().find(x=>x.id===last):null;
+  if(s){
+    try{
+      loadSong(parseMusicXML(await unpackXML(s)),s.title);
+      state.songId=s.id; renderSongList(); return;
+    }catch(e){ console.error(e); }
+  }
+  await loadEmbedded(); renderSongList();
 }
 
 $("openBtn").addEventListener("click",()=>$("fileInput").click());
 $("fileInput").addEventListener("change",async e=>{
   const file=e.target.files[0]; if(!file) return;
   try{
-    const parsed=parseMusicXML(await readScoreFile(file));
-    loadSong(parsed,parsed.title||file.name.replace(/\.(mxl|xml|musicxml)$/i,""));
+    const xml=await readScoreFile(file);
+    const parsed=parseMusicXML(xml);
+    const title=parsed.title||file.name.replace(/\.(mxl|xml|musicxml)$/i,"");
+    loadSong(parsed,title);
+    state.songId=null;
+    try{
+      state.songId=await libAdd(title,xml); rememberLast(state.songId);
+      toast("「"+title+"」を曲リストに追加しました",3200);
+    }catch(err){
+      console.error(err);
+      toast("読み込みました。ただし保存できなかったので、次回はもう一度追加してください",5000);
+    }
+    renderSongList();
     $("panel").classList.remove("open");
   }catch(err){
     console.error(err); toast("読み込めませんでした: "+err.message,4500);
@@ -2159,7 +2277,7 @@ if(location.protocol.startsWith("http")){
 
 resize();
 requestAnimationFrame(frame);
-loadEmbedded();
+startApp();             // 最後に選んでいた曲(なければ内蔵曲)から始める
 setTimeout(()=>{ try{ audio.prepare(); }catch(e){} },400);   // 音源を先に用意しておく
 showUI();
 if(window.innerHeight>window.innerWidth&&window.innerWidth<520)
