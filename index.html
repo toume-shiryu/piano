@@ -155,6 +155,10 @@
       <button id="viewBtn">全体表示(固定)</button></div></div>
     <div class="row"><span class="lab">ラベル</span><div class="seg">
       <button id="labelBtn">ドレミ</button><button id="sizeBtn">文字 中</button></div></div>
+    <div class="row"><span class="lab">指番号</span><div class="seg">
+      <button id="fingerBtn" class="on">ON</button></div></div>
+    <div class="row"><span class="lab">手</span><div class="seg">
+      <button id="handB" class="on">両手</button><button id="handR">右手</button><button id="handL">左手</button></div></div>
     <div class="row"><span class="lab">戻る単位</span><div class="seg">
       <button id="unitM" class="on">1小節</button><button id="unitB">1拍</button><button id="unitS">2秒</button></div></div>
     <div class="row"><span class="lab">頭出し</span><div class="seg">
@@ -167,7 +171,9 @@
     <button id="closeBtn">閉じる</button>
     <div id="note">画面の<b>左端をタップで1つ戻る</b>、右端で1つ進む、真ん中で再生/一時停止。バーに手を伸ばさずに何度でもやり直せます。<br>
     戻ったあとは1拍手前から始まるので、音符が落ちてくるのを見てから弾けます。<br>
-    <b>🎼で表示を切り替え</b>(鍵盤 → 両方 → 五線譜)。「五線譜」は降ってくる音符を消して、流れてくる楽譜を読んで弾く練習用です。</div>
+    <b>🎼で表示を切り替え</b>(鍵盤 → 両方 → 五線譜)。「五線譜」は降ってくる音符を消して、流れてくる楽譜を読んで弾く練習用です。<br>
+    <b>指番号</b>: 鍵盤の上の数字が使う指です(1=親指、2=人さし指 … 5=小指)。丸で囲んだ数字は<b>次に弾く鍵</b>、白い縁取りの音符も次に弾く音です。指番号は自動で付けた目安です。<br>
+    難しいところは「手」で片手ずつにして、テンポを下げ、A/Bループで繰り返すのがおすすめです。</div>
   </aside>
 </div>
 
@@ -749,7 +755,12 @@ function buildStaffModel(nx,measuresQ,qToSec){
 
 // ---------- 配置(間隔の設定ごとに作り直す) ----------
 // 座標の単位はすべて「五線の間隔」。x は曲の先頭から、y は大譜表の上端から。
-function layoutStaff(M,zoom){
+// 五線譜のドレミ: 和音ごとに縦に積む。文字の大きさと行の高さ(五線の間隔=1の単位)
+const LAB_FS=1.2, LAB_LH=LAB_FS*1.12;
+// labOpt: ドレミを出すときだけ {mode, reserve, extraTop, extraBot}。出さないときは null。
+//   reserve=true(五線譜だけの画面): ドレミの分の横の間隔と上下の余白を取り、全部の和音に出せるようにする。
+//   reserve=false(両方の画面): 楽譜は小さくしたくないので余白は取らず、鳴っている和音にだけ出す。
+function layoutStaff(M,zoom,labOpt=null){
   const K=6*zoom;                                   // 4分音符1つあたりの横幅
   const SW=ENG.stem;
   const cols=new Map();
@@ -825,11 +836,34 @@ function layoutStaff(M,zoom){
     co.clefW=co.clefs.length?gW("gClef")*0.72+0.5:0; w+=co.clefW;
     co.left=w;
   }
-  // 横位置: 時間に比例させつつ、隣の列と重ならないようにする
+  // ドレミの積み重ね(列ごと・段ごと)。タイでつながった後ろの音は弾き直さないので書かない。
+  if(labOpt){
+    for(const co of list){
+      co.lab=new Map();
+      for(const ch of co.chords){
+        let a=co.lab.get(ch.lane); if(!a){ a={notes:[],hw:ch.hw}; co.lab.set(ch.lane,a); }
+        for(const n of ch.notes){
+          if(n.hidden||n.tieStop||a.notes.some(m=>m.midi===n.midi)) continue;
+          a.notes.push(n);
+        }
+      }
+      for(const [L,a] of co.lab){
+        if(!a.notes.length){ co.lab.delete(L); continue; }
+        a.notes.sort((x,y)=>y.midi-x.midi);              // 上から高い順
+        a.w=Math.max(...a.notes.map(n=>partsRatio(labelParts(n,labOpt.mode))))*LAB_FS;
+      }
+    }
+  }
+  // 横位置: 時間に比例させつつ、隣の列と重ならないようにする(ドレミを出すときは文字どうしも)
+  const lastLab=new Map();
   for(let i=0;i<list.length;i++){
     const co=list[i];
     if(i===0) co.x=0.6+co.left;
     else{ const p=list[i-1]; co.x=Math.max(p.x+K*(co.q-p.q), p.x+p.right+co.left+0.55); }
+    if(labOpt&&labOpt.reserve&&co.lab&&co.lab.size){
+      for(const [L,a] of co.lab){ const pv=lastLab.get(L); if(pv) co.x=Math.max(co.x,pv.x+(pv.w+a.w)/2+0.35); }
+      for(const [L,a] of co.lab) lastLab.set(L,{x:co.x,w:a.w});
+    }
   }
   const last=list[list.length-1];
   const endX=Math.max(last.x+K*(M.endQ-last.q), last.x+last.right+1.2);
@@ -861,6 +895,10 @@ function layoutStaff(M,zoom){
     for(const r of L.rests) if(!r.hidden){ pmax=Math.max(pmax,r.p+3); pmin=Math.min(pmin,r.p-3); }
     L.topExt=clamp((pmax-8)/2+0.5+(L.tupUp?1.4:0),1.6,7.5)+(L.oct8.some(o=>o.n<0)?1.6:0);
     L.botExt=clamp(-pmin/2+0.5+(L.tupDown?1.4:0),1.6,7.5)+(L.oct8.some(o=>o.n>0)?1.6:0);
+  }
+  if(labOpt){                                       // ドレミを積む分の余白(1回目の配置で測った分)
+    lanes[0].topExt+=labOpt.extraTop||0;
+    lanes[lanes.length-1].botExt+=labOpt.extraBot||0;
   }
   let yy=lanes[0].topExt+0.9;                           // 一番上は小節番号の分を少し空ける
   lanes.forEach((L,i)=>{
@@ -1078,6 +1116,79 @@ function layoutStaff(M,zoom){
 
   els.sort((a,b)=>a.x0-b.x0);
   let maxW=0; for(const e of els) maxW=Math.max(maxW,e.x1-e.x0);
+
+  // ---- ドレミの積み重ねの縦位置 ----
+  // 音符・符尾・連桁・加線などより外側に置く(右手=上の段は上へ、左手=一番下の段は下へ)。
+  // 和音の音は高い順に上から1行ずつ並べるので、文字どうしも楽譜の記号とも重ならない。
+  let stacks=null;
+  if(labOpt){
+    const nL=lanes.length;
+    const laneOfY=y=>{ let best=lanes[0],bd=Infinity;
+      for(const L of lanes){ const d=y<L.y?L.y-y:(y>L.y+4?y-(L.y+4):0); if(d<bd){ bd=d; best=L; } } return best; };
+    const laneOfEl=e=>{ const h=e.ch||(e.ev&&e.ev.ch)||(Array.isArray(e.g)&&e.g[0]); return h&&h.lane?h.lane:null; };
+    const extent=(e,xa,xb)=>{                       // 要素の上端・下端([xa,xb]にかかる部分)
+      switch(e.k){
+        case "head": return [e.y-0.55,e.y+0.55];
+        case "acc": return [e.y-1.8,e.y+1.4];
+        case "dot": return [e.y-0.25,e.y+0.25];
+        case "ledger": return [e.y-0.12,e.y+0.12];
+        case "stem": return [Math.min(e.y0,e.y1),Math.max(e.y0,e.y1)];
+        case "flag": return /Up$/.test(e.g)?[e.y,e.y+3.3]:[e.y-3.3,e.y];
+        case "tie": return [e.y-0.65,e.y+0.65];
+        case "rest": return [e.y-1.6,e.y+1.6];
+        case "tuplet": return [e.y-1.3,e.y+0.3];
+        case "beam":{
+          let lo=Infinity,hi=-Infinity; const t=ENG.beam*(e.up?1:-1);
+          for(const s of e.segs){
+            const a=Math.max(xa,s.xa), b=Math.min(xb,s.xb); if(a>b) continue;
+            for(const x of [a,b]){
+              const y=s.ya+(s.yb-s.ya)*((x-s.xa)/Math.max(s.xb-s.xa,1e-6));
+              lo=Math.min(lo,y,y+t); hi=Math.max(hi,y,y+t);
+            }
+          }
+          return lo<=hi?[lo,hi]:null;
+        }
+        case "glyphs":{ let lo=Infinity,hi=-Infinity; for(const it of e.items){ lo=Math.min(lo,it.y-2); hi=Math.max(hi,it.y+2); } return [lo,hi]; }
+        default: return null;                         // 小節線・小節番号・拍子は対象外
+      }
+    };
+    stacks=[];
+    for(const co of list){
+      if(!co.lab) continue;
+      for(const [L,a] of co.lab){
+        const cx=co.x+(a.hw||1.18)/2, xa=cx-a.w/2-0.15, xb=cx+a.w/2+0.15;
+        const above=!(nL>=2&&L.idx===nL-1);
+        let edge=above?L.y-0.5:L.y+4+0.5;             // 少なくとも五線の外に出す
+        let lo2=0,hi2=els.length; const from=xa-maxW;
+        while(lo2<hi2){ const m=(lo2+hi2)>>1; if(els[m].x0<from) lo2=m+1; else hi2=m; }
+        for(let i=lo2;i<els.length;i++){
+          const e=els[i]; if(e.x0>xb) break; if(e.x1<xa) continue;
+          const ext=extent(e,xa,xb); if(!ext) continue;
+          if((laneOfEl(e)||laneOfY((ext[0]+ext[1])/2))!==L) continue;
+          edge=above?Math.min(edge,ext[0]-0.35):Math.max(edge,ext[1]+0.35);
+        }
+        for(const e of longEls){                       // 8va などの線
+          if(e.x1<xa||e.x0>xb||laneOfY(e.y)!==L) continue;
+          edge=above?Math.min(edge,e.y-1.35):Math.max(edge,e.y+0.95);
+        }
+        const h=a.notes.length*LAB_LH;
+        stacks.push({x:cx,w:a.w,y0:above?edge-h:edge,h,notes:a.notes,L,above});
+      }
+    }
+    // 積み重ねが段の外の余白からはみ出すなら、その分だけ余白を広げてもう一度配置する(2回目で確定)
+    if(labOpt.reserve&&!labOpt.pass2){
+      const L0=lanes[0], Ln=lanes[nL-1];
+      let needTop=0, needBot=0;
+      for(const s of stacks){
+        if(s.above&&s.L===L0) needTop=Math.max(needTop,L0.y-s.y0);
+        if(!s.above&&s.L===Ln) needBot=Math.max(needBot,s.y0+s.h-(Ln.y+4));
+      }
+      const exT=Math.max(0,needTop+1.0-L0.topExt), exB=Math.max(0,needBot+0.15-Ln.botExt);
+      if(exT>0.01||exB>0.01)
+        return layoutStaff(M,zoom,{...labOpt,extraTop:(labOpt.extraTop||0)+exT,extraBot:(labOpt.extraBot||0)+exB,pass2:true});
+    }
+    stacks.sort((a,b)=>a.x-b.x);
+  }
   // 時刻→横位置の対応表(符頭の中心が、音の鳴る瞬間に再生ラインと重なる)
   const mapT=[], mapX=[];
   for(const co of list){
@@ -1099,7 +1210,7 @@ function layoutStaff(M,zoom){
     L.clefMarks=L.clefs.map((cl,i)=>({x:i===0?-Infinity:(cols.get(Math.round(cl.q*1e5))?.clefX??colX(cl.q)??Infinity),cl}));
     L.keyMarks=L.keys.map((k,i)=>({x:i===0?-Infinity:(cols.get(Math.round(k.q*1e5))?.keyX??colX(k.q)??Infinity),k}));
   }
-  return {els,longEls,maxW,height,mapT,mapX,v0,v1,endX,stickyBase,braced,K,lanes,_sw:null,_swT:0};
+  return {els,longEls,maxW,height,mapT,mapX,v0,v1,endX,stickyBase,braced,K,lanes,stacks,_sw:null,_swT:0};
 }
 
 function staffXAt(Lay,t){
@@ -1113,8 +1224,12 @@ function staffXAt(Lay,t){
 function staffLayout(){
   const s=state.song;
   if(!s||!s.staff||s.staff.error) return null;
-  if(!s._lay||s._layZoom!==state.staffZoom){
-    try{ s._lay=layoutStaff(s.staff,state.staffZoom); s._layZoom=state.staffZoom; }
+  // ドレミを出すかどうか(と CDE/ドレミ)で文字の幅が変わるので、配置もそれごとに作り直す
+  const mode=state.staffLabel==="off"?null:(state.labelMode==="abc"?"abc":"doremi");
+  const reserve=state.viewMode==="staff";
+  const key=state.staffZoom+"|"+(mode||"off")+"|"+reserve;
+  if(!s._lay||s._layKey!==key){
+    try{ s._lay=layoutStaff(s.staff,state.staffZoom,mode?{mode,reserve,extraTop:0,extraBot:0}:null); s._layKey=key; }
     catch(e){ console.error(e); s.staff={error:String(e&&e.message||e)}; s._lay=null; return null; }
   }
   return s._lay;
@@ -1191,7 +1306,6 @@ function drawStaff(top,h,now,met){
   let lo=0,hi=els.length; const from=wL-Lay.maxW;
   while(lo<hi){ const m=(lo+hi)>>1; if(els[m].x0<from) lo=m+1; else hi=m; }
   const showLabels=state.staffLabel!=="off";
-  const labels=[];
   for(let i=lo;i<els.length;i++){
     const e=els[i];
     if(e.x0>wR) break;
@@ -1202,11 +1316,6 @@ function drawStaff(top,h,now,met){
         c.fillStyle=colorOf(s,ck); glow(s,ck);
         drawGlyph(e.g,X(e.x),Y(e.y),S);
         c.shadowBlur=0;
-        if(showLabels){
-          if(state.staffLabel==="always") labels.push({e,a:s===2?0.45:1});
-          else if(s===1) labels.push({e,a:1});
-          else if(s===2){ const age=now-(e.ev.t+e.ev.d); if(age<0.6) labels.push({e,a:1-age/0.6}); }
-        }
         break;
       }
       case "acc": case "dot":{
@@ -1348,15 +1457,37 @@ function drawStaff(top,h,now,met){
   c.fillStyle="rgba(232,70,90,0.10)"; c.fillRect(php-S*0.7,ya,S*1.4,yb-ya);
   c.strokeStyle=HIT; c.lineWidth=2;
   c.beginPath(); c.moveTo(php,ya); c.lineTo(php,yb); c.stroke();
-  // ドレミ(最後にまとめて描き、音符の上に読みやすく重ねる)
-  if(labels.length){
-    const fs=clamp(S*1.05,9,15);
-    for(const {e,a} of labels){
-      const n=e.ev, p=labelParts(n,state.labelMode==="abc"?"abc":"doremi");
-      if(!p) continue;
-      const col=COLORS[n.colorKey%COLORS.length];
+  // ドレミ: 和音ごとに縦に積んだもの(配置は layoutStaff で決めてある)
+  if(showLabels&&Lay.stacks){
+    const fs=clamp(S*LAB_FS,8,17), mode=state.labelMode==="abc"?"abc":"doremi";
+    // 「常に」は五線譜だけの画面のとき。両方の画面では鳴っている和音だけに出す。
+    const always=state.staffLabel==="always"&&state.viewMode==="staff", sk=Lay.stacks;
+    let a0=0,a1=sk.length;
+    while(a0<a1){ const m=(a0+a1)>>1; if(sk[m].x+sk[m].w<wL) a0=m+1; else a1=m; }
+    for(let i=a0;i<sk.length;i++){
+      const s=sk[i];
+      if(s.x-s.w>wR) break;
+      let on=false, past=true, lastEnd=-Infinity;
+      for(const n of s.notes){
+        if(n.t==null) continue;
+        const end=n.t+n.d;
+        if(now>=n.t&&now<end) on=true;
+        if(now<end) past=false;
+        lastEnd=Math.max(lastEnd,end);
+      }
+      let a;
+      if(always) a=past?0.45:1;
+      else if(on) a=1;
+      else if(past&&now-lastEnd<0.6) a=1-(now-lastEnd)/0.6;
+      else continue;
       c.globalAlpha=a;
-      paintLabel(p,X(e.x+n.ch.hw/2),Y(labelY(n)),fs,col.lite,HALO);
+      const lh=fs*1.12, ht=lh*s.notes.length;
+      let py=Y(s.y0);                                   // 帯からはみ出すときは内側へずらす
+      py=Math.min(Math.max(py,top+2),top+h-2-ht);
+      s.notes.forEach((n,k)=>{
+        const p=labelParts(n,mode); if(!p) return;
+        paintLabel(p,X(s.x),py+lh*(k+0.5),fs,COLORS[n.colorKey%COLORS.length].lite,HALO);
+      });
     }
     c.globalAlpha=1;
   }
@@ -1390,14 +1521,6 @@ function drawStaff(top,h,now,met){
     for(const p of kp){ drawGlyph(ky.fifths>0?"accidentalSharp":"accidentalFlat",kx,Y(L.y+4-p/2),S); kx+=1.05*S; }
   }
 
-}
-function labelY(n){
-  const ch=n.ch, L=ch.lane, ns=ch.notes.filter(m=>!m.hidden);
-  const order=[...ns].reverse(), i=order.indexOf(n);
-  // 大譜表では、右手(上の段)は上側に、左手(下の段)は下側に並べて、段の間でぶつからないようにする
-  const below=(L.nLanes>=2&&L.idx===0)?false:(L.nLanes>=2&&L.idx===L.nLanes-1)?true:(ch.up||ch.stemless);
-  const lo=ns[0], hi=ns[ns.length-1];
-  return below?(L.y+4-lo.p/2)+1.5+i*1.25:(L.y+4-hi.p/2)-1.5-(order.length-1-i)*1.25;
 }
 /* ===== STAFF-END ===== */
 
@@ -1616,6 +1739,159 @@ const audio={
   }
 };
 
+// ---------- 指番号 ----------
+// 指番号の自動計算(片手ずつ)。和音と、押さえたまま残っている音も考える。
+// notes: [{t,d,midi,colorKey}] を受け取り、各音に finger(1〜5) を書き込む。
+// 手の形の目安は Parncutt ほか(1997)の指の間の広さの表(半音単位)を使い、
+// 「次の和音へ移るときの手の動き」と「同時に押さえる音の広がり」の合計が最小になる指使いを
+// ビタビ法(動的計画法)で選ぶ。
+const FG_SPAN={ // [練習で可能な最小, 楽な最小, ゆったり最小, ゆったり最大, 楽な最大, 練習で可能な最大]
+  "12":[-5,-3,1,5,8,10], "13":[-4,-2,3,7,10,12], "14":[-3,-1,5,9,12,14], "15":[-1,1,7,10,13,15],
+  "23":[1,1,1,2,3,5],    "24":[1,1,3,4,5,7],     "25":[2,2,5,6,8,10],
+  "34":[1,1,1,2,2,4],    "35":[1,1,3,4,5,7],     "45":[1,1,1,2,3,5],
+};
+const FG_OFF=[0,0,2,4,5,7];                          // 楽な位置での親指からの距離(半音)
+const FG_BLACK=new Set([1,3,6,8,10]);
+const fgBlack=m=>FG_BLACK.has(((m%12)+12)%12);
+
+// 指a<bの組で、bの音がaの音よりspan半音「外側」にあるときの無理の大きさ
+function fgSpanCost(a,b,span,chord){
+  const T=FG_SPAN[""+a+b]; if(!T) return 0;
+  const [minP,minC,minR,maxR,maxC,maxP]=T, k=chord?2:1;
+  let c=0;
+  if(span>maxC) c+=2*k*(span-maxC);
+  if(span<minC) c+=2*k*(minC-span);
+  if(span>maxR) c+=span-maxR;
+  if(span<minR) c+=(minR-span)*(a===1?0.5:1);
+  if(span>maxP) c+=12+3*(span-maxP);
+  if(span<minP) c+=12+3*(minP-span);
+  return c;
+}
+// 単音→単音のつながりの無理(p は「右手の向き」にそろえた音の高さ)
+// 手の幅を超える跳躍は「手ごと移動する」しかないので、どの指でも同じくらいの手間として上限をかける。
+function fgStep(pa,fa,pb,fb,ma,mb){
+  const d=Math.abs(pb-pa);
+  let c;
+  if(fa===fb) c=pa===pb?0:3.5+0.4*d;                       // 同じ指で別の鍵へ = いったん離して移動
+  else{
+    const lo=Math.min(fa,fb), hi=Math.max(fa,fb);
+    const span=fb>fa?(pb-pa):(pa-pb);                      // 番号の大きい指の音 − 小さい指の音
+    c=fgSpanCost(lo,hi,span,false);
+    if(span<0&&lo===1){                                     // 親指くぐり/指越え
+      c+=1;
+      if(fgBlack(fa===1?ma:mb)&&!fgBlack(fa===1?mb:ma)) c+=2;
+    }
+    if(fa===3&&fb===4&&pb>pa) c+=0.8;                        // 3→4は動きにくい
+    if(pa===pb) c+=0.6;                                      // 同じ鍵は同じ指で弾く方が楽
+  }
+  return Math.min(c,5+0.15*d);                               // 跳躍として手ごと移す場合の手間
+}
+// 1つの手について指番号を決める
+function fingerHand(hn,rightHand){
+  if(!hn.length) return;
+  const P=m=>rightHand?m:-m;                                 // 左手は鏡写しにして右手と同じ規則で扱う
+  // 同時に始まる音をまとめる
+  const onsets=[];
+  for(const n of hn){
+    const last=onsets[onsets.length-1];
+    if(last&&n.t-last.t<0.012) last.notes.push(n); else onsets.push({t:n.t,notes:[n]});
+  }
+  let prevStates=null, prevActive=[];
+  const steps=[];
+  for(const on of onsets){
+    const T=on.t;
+    // 押さえたまま残っている音(同じ鍵を弾き直す音は離したことにする)
+    const newMidi=new Set(on.notes.map(n=>n.midi));
+    let held=prevActive.filter(n=>n.t+n.d>T+0.02&&!newMidi.has(n.midi));
+    let fresh=[...on.notes];
+    const seen=new Set(); fresh=fresh.filter(n=>{ if(seen.has(n.midi)) return false; seen.add(n.midi); return true; });
+    if(fresh.length>5) fresh=fresh.slice(-5);                // 5音を超える分は(まれ)上の5音だけ
+    while(held.length+fresh.length>5){                       // 指が足りないときは、古い方から離したことにする
+      held.sort((a,b)=>a.t-b.t); held.shift();
+    }
+    const active=[...held,...fresh].sort((a,b)=>P(a.midi)-P(b.midi));
+    const m=active.length;
+    // 指の割り当て候補(音の高さの順に指番号も増える)
+    const states=[];
+    const comb=(start,acc)=>{
+      if(acc.length===m){ states.push(acc.slice()); return; }
+      for(let f=start;f<=5-(m-acc.length-1);f++){ acc.push(f); comb(f+1,acc); acc.pop(); }
+    };
+    comb(1,[]);
+    const ids=active.map(n=>n);
+    const local=states.map(fs=>{
+      let c=0;
+      for(let i=0;i<m;i++) for(let j=i+1;j<m;j++)
+        c+=fgSpanCost(fs[i],fs[j],P(ids[j].midi)-P(ids[i].midi),true)*(j===i+1?1:0.5);
+      for(let i=0;i<m;i++){
+        if(!fresh.includes(ids[i])) continue;
+        const f=fs[i];
+        if(f===4) c+=0.6; else if(f===5) c+=0.25;
+        if(f===1&&fgBlack(ids[i].midi)) c+=0.8;
+        if(f===5&&fgBlack(ids[i].midi)) c+=0.4;
+      }
+      return c;
+    });
+    const anchorOf=fs=>{ let s=0; for(let i=0;i<m;i++) s+=P(ids[i].midi)-FG_OFF[fs[i]]; return s/m; };
+    const anchors=states.map(anchorOf);
+    const cur=states.map((fs,si)=>({fs,cost:local[si],back:-1,anchor:anchors[si]}));
+    if(prevStates){
+      const prev=steps[steps.length-1];
+      // 前の和音で離した音(動く音)と、今回の新しい音の、それぞれ一番外側どうしでつながりを見る
+      const released=prev.active.filter(n=>!held.includes(n));
+      const relEnd=released.length?Math.max(...released.map(n=>n.t+n.d)):prev.t;
+      const gap=Math.max(T-relEnd,0), span=T-prev.t;
+      const lam=Math.max(0.25,Math.min(1,1-0.75*(Math.max(gap,span*0.35)-0.1)/0.6));
+      cur.forEach((st,si)=>{
+        const fOf=new Map(); st.fs.forEach((f,i)=>fOf.set(ids[i],f));
+        let best=Infinity, arg=-1;
+        prevStates.forEach((ps,pi)=>{
+          const pf=new Map(); ps.fs.forEach((f,i)=>pf.set(prev.active[i],f));
+          // 押さえたままの音は同じ指のまま
+          for(const h of held){ if(pf.has(h)&&pf.get(h)!==fOf.get(h)) return; }
+          let c=ps.cost;
+          if(released.length&&fresh.length){
+            const rs=released.slice().sort((a,b)=>P(a.midi)-P(b.midi));
+            const ns=fresh.slice().sort((a,b)=>P(a.midi)-P(b.midi));
+            const pairs=[[rs[0],ns[0]]];
+            if(rs.length>1||ns.length>1) pairs.push([rs[rs.length-1],ns[ns.length-1]]);
+            let tc=0;
+            for(const [a,b] of pairs) tc+=fgStep(P(a.midi),pf.get(a),P(b.midi),fOf.get(b),a.midi,b.midi);
+            tc/=pairs.length;
+            // 同じ鍵をもう一度弾く音は同じ指で
+            for(const b of fresh){ const a=released.find(x=>x.midi===b.midi); if(a&&pf.get(a)!==fOf.get(b)) tc+=1.0; }
+            c+=tc*lam;
+          }
+          c+=Math.min(3,0.35*Math.max(0,Math.abs(st.anchor-ps.anchor)-2))*lam;  // 手の位置の移動
+          if(c<best){ best=c; arg=pi; }
+        });
+        if(arg<0){                                           // つながる候補がない(まれ): 一番安い前の状態から
+          prevStates.forEach((ps,pi)=>{ const c=ps.cost+20; if(c<best){ best=c; arg=pi; } });
+        }
+        st.cost+=best; st.back=arg;
+      });
+    }
+    steps.push({t:T,active,fresh,states:cur,all:on.notes});
+    prevStates=cur; prevActive=active;
+  }
+  // 逆にたどって確定
+  let si=0, last=steps[steps.length-1].states;
+  for(let i=1;i<last.length;i++) if(last[i].cost<last[si].cost) si=i;
+  for(let k=steps.length-1;k>=0;k--){
+    const st=steps[k].states[si];
+    const fm=new Map();
+    steps[k].active.forEach((n,i)=>{ if(steps[k].fresh.includes(n)){ n.finger=st.fs[i]; fm.set(n.midi,st.fs[i]); } });
+    for(const n of steps[k].all) if(!n.finger&&fm.has(n.midi)) n.finger=fm.get(n.midi);   // 同じ高さの重複音
+    si=st.back<0?0:st.back;
+  }
+}
+function computeFingering(notes){
+  const byHand=[[],[]];
+  for(const n of notes){ n.finger=0; byHand[(n.colorKey||0)%2].push(n); }
+  fingerHand(byHand[0],true);
+  fingerHand(byHand[1],false);
+}
+
 // ---------- 状態 ----------
 const state={
   song:null, playing:false, songTime:0, rate:1, fallSec:4,
@@ -1625,8 +1901,10 @@ const state={
   loopA:null, loopB:null, schedIdx:0, maxDur:1, kb:null, seeking:false,
   viewMode:"fall", staffLabel:"after", staffZoom:1,     // 画面: fall=鍵盤 / both=両方 / staff=五線譜
   songId:null,                                          // 曲リストで選ばれている曲
+  fingers:true,                                         // 鍵盤に指番号を出す
+  hand:"both",                                          // 表示する手: both / r(右手) / l(左手)
 };
-// 画面の切り替えと五線譜の設定は端末に覚えておく(次に開いたときも同じ表示で始まる)
+// 画面の切り替えと五線譜・指番号・手の設定は端末に覚えておく(次に開いたときも同じ表示で始まる)
 const PREF_KEY="pianofall.view.v1";
 try{
   const pf=JSON.parse(localStorage.getItem(PREF_KEY)||"null");
@@ -1634,11 +1912,18 @@ try{
     if(["fall","both","staff"].includes(pf.viewMode)) state.viewMode=pf.viewMode;
     if(["off","after","always"].includes(pf.staffLabel)) state.staffLabel=pf.staffLabel;
     if([0.7,1,1.4].includes(pf.staffZoom)) state.staffZoom=pf.staffZoom;
+    if(typeof pf.fingers==="boolean") state.fingers=pf.fingers;
+    if(["both","r","l"].includes(pf.hand)) state.hand=pf.hand;
+    if(typeof pf.fallSec==="number"&&pf.fallSec>=2&&pf.fallSec<=8) state.fallSec=pf.fallSec;
   }
 }catch(e){}
 function savePrefs(){
-  try{ localStorage.setItem(PREF_KEY,JSON.stringify({viewMode:state.viewMode,staffLabel:state.staffLabel,staffZoom:state.staffZoom})); }catch(e){}
+  try{ localStorage.setItem(PREF_KEY,JSON.stringify({viewMode:state.viewMode,staffLabel:state.staffLabel,
+    staffZoom:state.staffZoom,fingers:state.fingers,hand:state.hand,fallSec:state.fallSec})); }catch(e){}
 }
+// 右手=上の段(colorKey 0)、左手=下の段(colorKey 1)。「手」の設定で表示する音を選ぶ。
+const handOf=n=>(n.colorKey||0)%2;
+const showHand=n=>state.hand==="both"||handOf(n)===(state.hand==="r"?0:1);
 
 const canvas=$("stage"), c=canvas.getContext("2d");
 let cw=0, ch=0;
@@ -1658,6 +1943,7 @@ window.addEventListener("orientationchange",()=>setTimeout(resize,250));
 function loadSong(parsed,displayTitle){
   audio.stopAll();
   state.song=parsed;
+  try{ computeFingering(parsed.notes); }catch(e){ console.warn("指番号の計算に失敗:",e); }
   const midis=parsed.notes.map(n=>n.midi);
   state.kb=buildKeyboard(Math.min(...midis),Math.max(...midis));
   state.maxDur=Math.max(...parsed.notes.map(n=>n.d),1);
@@ -1876,6 +2162,7 @@ $("tempo").addEventListener("input",e=>{
 $("fall").addEventListener("input",e=>{
   state.fallSec=parseFloat(e.target.value);
   $("fallOut").textContent=state.fallSec.toFixed(1)+"秒";
+  savePrefs();
 });
 $("viewBtn").addEventListener("click",()=>{
   state.autoZoom=!state.autoZoom; state.snapView=true;
@@ -1928,10 +2215,15 @@ const MODE_BTNS={modeFall:"fall",modeBoth:"both",modeStaff:"staff"};
 const MODE_NAME={fall:"降ってくる鍵盤",both:"五線譜+降ってくる鍵盤",staff:"五線譜(読んで弾く練習)"};
 const SL_BTNS={slOff:"off",slAfter:"after",slAlways:"always"};
 const SZ_BTNS={szS:0.7,szM:1,szL:1.4};
+const HAND_BTNS={handB:"both",handR:"r",handL:"l"};
 function syncViewUI(){
   for(const [id,v] of Object.entries(MODE_BTNS)) $(id).classList.toggle("on",state.viewMode===v);
   for(const [id,v] of Object.entries(SL_BTNS)) $(id).classList.toggle("on",state.staffLabel===v);
   for(const [id,v] of Object.entries(SZ_BTNS)) $(id).classList.toggle("on",state.staffZoom===v);
+  for(const [id,v] of Object.entries(HAND_BTNS)) $(id).classList.toggle("on",state.hand===v);
+  $("fingerBtn").textContent=state.fingers?"ON":"OFF";
+  $("fingerBtn").classList.toggle("on",state.fingers);
+  $("fall").value=state.fallSec; $("fallOut").textContent=state.fallSec.toFixed(1)+"秒";
   $("panel").classList.toggle("staff-on",state.viewMode!=="fall");
   $("modeBtn").classList.toggle("on",state.viewMode!=="fall");
 }
@@ -1944,6 +2236,8 @@ function setViewMode(m,announce){
 for(const [id,v] of Object.entries(MODE_BTNS)) $(id).addEventListener("click",()=>setViewMode(v,false));
 for(const [id,v] of Object.entries(SL_BTNS)) $(id).addEventListener("click",()=>{ state.staffLabel=v; syncViewUI(); savePrefs(); });
 for(const [id,v] of Object.entries(SZ_BTNS)) $(id).addEventListener("click",()=>{ state.staffZoom=v; syncViewUI(); savePrefs(); });
+for(const [id,v] of Object.entries(HAND_BTNS)) $(id).addEventListener("click",()=>{ state.hand=v; state.snapView=true; syncViewUI(); savePrefs(); });
+$("fingerBtn").addEventListener("click",()=>{ state.fingers=!state.fingers; syncViewUI(); savePrefs(); });
 $("modeBtn").addEventListener("click",()=>{
   const order=["fall","both","staff"];
   setViewMode(order[(order.indexOf(state.viewMode)+1)%order.length],true); showUI();
@@ -2065,7 +2359,7 @@ function neededRange(now,topT){
   for(let i=lo;i<notes.length;i++){
     const n=notes[i];
     if(n.t>topT) break;
-    if(n.t+n.d<=now-0.1) continue;
+    if(n.t+n.d<=now-0.1||!showHand(n)) continue;
     const k=keys.get(n.midi); if(!k) continue;
     if(k.u0<mn) mn=k.u0;
     if(k.u0+k.uw>mx) mx=k.u0+k.uw;
@@ -2112,12 +2406,26 @@ function draw(dt){
   let lo=0,hi=notes.length;
   const from=now-state.maxDur-0.2;
   while(lo<hi){ const m=(lo+hi)>>1; if(notes[m].t<from) lo=m+1; else hi=m; }
-  const activeKeys=new Map();
+  const activeKeys=new Map(), fingerOn=new Map(), preview=new Map();
+  let iNext=notes.length;
   for(let i=lo;i<notes.length;i++){
     const n=notes[i];
-    if(n.t>now) break;
-    if(n.t+n.d>now&&!activeKeys.has(n.midi)) activeKeys.set(n.midi,COLORS[n.colorKey%COLORS.length]);
+    if(n.t>now){ iNext=i; break; }
+    if(!showHand(n)||n.t+n.d<=now) continue;
+    if(!activeKeys.has(n.midi)) activeKeys.set(n.midi,COLORS[n.colorKey%COLORS.length]);
+    if(n.finger&&!fingerOn.has(n.midi)) fingerOn.set(n.midi,{f:n.finger,col:COLORS[n.colorKey%COLORS.length]});
   }
+  // 手ごとに「次に弾く音」(まだ鳴っていない一番近い和音)。鍵盤に丸数字で予告し、降ってくる音符も縁取る。
+  const nextT=[Infinity,Infinity];
+  for(let i=iNext;i<notes.length;i++){
+    const n=notes[i];
+    if(n.t>topT||(nextT[0]<Infinity&&nextT[1]<Infinity&&n.t>Math.max(nextT[0],nextT[1])+0.012)) break;
+    if(!showHand(n)) continue;
+    const h=handOf(n);
+    if(nextT[h]===Infinity) nextT[h]=n.t;
+    if(n.t-nextT[h]<0.012&&!preview.has(n.midi)) preview.set(n.midi,{f:n.finger,col:COLORS[n.colorKey%COLORS.length]});
+  }
+  const isNext=n=>n.t>now&&n.t-nextT[handOf(n)]<0.012;
 
   if(showFall){
   c.save();
@@ -2154,19 +2462,23 @@ function draw(dt){
     const n=notes[i];
     if(n.t>topT) break;
     const end=n.t+n.d;
-    if(end<=now) continue;
+    if(end<=now||!showHand(n)) continue;
     const key=keys.get(n.midi); if(!key) continue;
     const x=px(key.u0)+1.5, w=key.uw*ww-3;
     if(x+w<-2||x>cw+2) continue;
     const col=COLORS[n.colorKey%COLORS.length];
     let yB=Math.min(hitY-(n.t-now)*pps,hitY);
-    let yT=Math.max(hitY-(end-now)*pps,fallTop-40);
+    const yEnd=hitY-(end-now)*pps;
+    let yT=Math.max(yEnd,fallTop-40);
+    // 同じ鍵の連打が1本につながって見えないよう、音の終わり側を少し空ける
+    if(yEnd>fallTop-40) yT+=Math.min(3,(yB-yT)*0.25);
     const h=yB-yT; if(h<=0) continue;
     c.fillStyle=key.black?col.dark:col.fill;
     roundRect(x,yT,w,Math.max(h,4),Math.min(5,w/3));
     if(n.t<=now&&now<end){ c.save(); c.shadowColor=col.fill; c.shadowBlur=14; c.fill(); c.restore(); }
     else c.fill();
-    c.strokeStyle="rgba(0,0,0,0.38)"; c.lineWidth=1; c.stroke();
+    if(isNext(n)){ c.strokeStyle="rgba(255,255,255,0.95)"; c.lineWidth=2; c.stroke(); }   // 次に弾く音
+    else{ c.strokeStyle="rgba(0,0,0,0.38)"; c.lineWidth=1; c.stroke(); }
     const p=labelParts(n,state.labelMode);
     if(p) pending.push({p,x,w,yT,yB,col});
   }
@@ -2183,16 +2495,39 @@ function draw(dt){
   c.beginPath(); c.moveTo(0,hitY); c.lineTo(cw,hitY); c.stroke();
 
   // 鍵盤
-  c.textAlign="center"; c.textBaseline="alphabetic";
+  // 指番号: 鳴っている鍵には濃い数字、次に弾く鍵には手の色の丸数字(予告)。
+  // 降ってくる音符のドレミとは別の場所(鍵盤の上)に出すので、文字どうしが重ならない。
+  const bh=kbH*0.62;
+  const fingerMark=(cx,cy,r,f,col,lit,onBlack)=>{
+    c.textAlign="center"; c.textBaseline="middle";
+    const digit=state.fingers&&f?String(f):"";
+    if(lit){
+      if(!digit) return;
+      c.font="800 "+(r*1.5).toFixed(1)+"px "+LABEL_FAMILY;
+      c.fillStyle=onBlack?"#ffffff":"#10141f"; c.fillText(digit,cx,cy+0.5);
+      return;
+    }
+    c.beginPath(); c.arc(cx,cy,digit?r:r*0.55,0,Math.PI*2);
+    c.fillStyle=digit?(onBlack?"rgba(16,20,31,0.92)":"rgba(255,255,255,0.95)"):col.fill; c.fill();
+    if(!digit) return;
+    c.lineWidth=Math.max(1.5,r*0.24); c.strokeStyle=col.fill; c.stroke();
+    c.font="800 "+(r*1.3).toFixed(1)+"px "+LABEL_FAMILY;
+    c.fillStyle=onBlack?col.fill:col.dark; c.fillText(digit,cx,cy+0.5);
+  };
+  const markOf=m=>{ const a=fingerOn.get(m); if(a) return {...a,lit:true}; const p=preview.get(m); return p?{...p,lit:false}:null; };
   for(const [m,k] of keys){
     if(k.black) continue;
     const x=px(k.u0), w=k.uw*ww;
     if(x+w<0||x>cw) continue;
-    const on=activeKeys.get(m);
+    const on=activeKeys.get(m), mk=markOf(m);
     c.fillStyle=on?on.fill:"#f5f1e8";
     c.fillRect(x,hitY,w,kbH);
     c.strokeStyle="#c9c2b4"; c.lineWidth=1; c.strokeRect(x+0.5,hitY+0.5,w-1,kbH-1);
-    if(m%12===0){                                   // 各オクターブのドに目印
+    if(mk){
+      const r=clamp(Math.min(w*0.42,(kbH-bh)*0.42),5,13);
+      fingerMark(x+w/2,hitY+bh+(kbH-bh)*0.5,r,mk.f,mk.col,mk.lit,false);
+    }else if(m%12===0){                             // 各オクターブのドに目印
+      c.textAlign="center"; c.textBaseline="alphabetic";
       c.fillStyle=on?"rgba(0,0,0,0.6)":"#b3a98f";
       if(w>=13){
         c.font="600 "+clamp(w*0.34,8,12).toFixed(1)+"px "+LABEL_FAMILY;
@@ -2202,15 +2537,18 @@ function draw(dt){
       }
     }
   }
-  const bh=kbH*0.62;
   for(const [m,k] of keys){
     if(!k.black) continue;
     const x=px(k.u0), w=k.uw*ww;
     if(x+w<0||x>cw) continue;
-    const on=activeKeys.get(m);
+    const on=activeKeys.get(m), mk=markOf(m);
     c.fillStyle=on?on.dark:"#1a1e28";
     roundRect(x,hitY,w,bh,Math.min(3,w/3)); c.fill();
     if(on){ c.strokeStyle=on.fill; c.lineWidth=1.5; c.stroke(); }
+    if(mk){
+      const r=clamp(Math.min(w*0.46,bh*0.22),4.5,11);
+      fingerMark(x+w/2,hitY+bh-r-3,r,mk.f,mk.col,mk.lit,true);
+    }
   }
 
   // 左右端のタップゾーン(戻る/進む)の目印と、押したときの反応
