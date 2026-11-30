@@ -172,7 +172,8 @@
     <div id="note">画面の<b>左端をタップで1つ戻る</b>、右端で1つ進む、真ん中で再生/一時停止。バーに手を伸ばさずに何度でもやり直せます。<br>
     戻ったあとは1拍手前から始まるので、音符が落ちてくるのを見てから弾けます。<br>
     <b>🎼で表示を切り替え</b>(鍵盤 → 両方 → 五線譜)。「五線譜」は降ってくる音符を消して、流れてくる楽譜を読んで弾く練習用です。<br>
-    <b>指番号</b>: 鍵盤の上の数字が使う指です(1=親指、2=人さし指 … 5=小指)。丸で囲んだ数字は<b>次に弾く鍵</b>、白い縁取りの音符も次に弾く音です。指番号は自動で付けた目安です。<br>
+    <b>指番号</b>: 鍵盤の上の数字が使う指です(1=親指、2=人さし指 … 5=小指)。丸で囲んだ数字は<b>次に弾く鍵</b>、白い縁取りの音符も次に弾く音です。<br>
+    「五線譜」の画面では<b>音符の上の数字が指番号、音符の下がドレミ</b>です。先の音の指まで読めます(弾き終わった所は薄くなります)。指番号は自動で付けた目安です。<br>
     難しいところは「手」で片手ずつにして、テンポを下げ、A/Bループで繰り返すのがおすすめです。</div>
   </aside>
 </div>
@@ -755,11 +756,14 @@ function buildStaffModel(nx,measuresQ,qToSec){
 
 // ---------- 配置(間隔の設定ごとに作り直す) ----------
 // 座標の単位はすべて「五線の間隔」。x は曲の先頭から、y は大譜表の上端から。
-// 五線譜のドレミ: 和音ごとに縦に積む。文字の大きさと行の高さ(五線の間隔=1の単位)
-const LAB_FS=1.2, LAB_LH=LAB_FS*1.12;
-// labOpt: ドレミを出すときだけ {mode, reserve, extraTop, extraBot}。出さないときは null。
-//   reserve=true(五線譜だけの画面): ドレミの分の横の間隔と上下の余白を取り、全部の和音に出せるようにする。
-//   reserve=false(両方の画面): 楽譜は小さくしたくないので余白は取らず、鳴っている和音にだけ出す。
+// 五線譜の文字: 指番号は音符の上、ドレミは音符の下に、和音ごとに縦に積む(高い音が上の行)。
+// 文字の大きさと行の高さ(五線の間隔=1の単位)
+const LAB_FS=1.2, LAB_LH=LAB_FS*1.12;               // ドレミ
+const FIN_FS=1.4, FIN_LH=FIN_FS*1.02;               // 指番号(先を読むものなので少し大きめ)
+// labOpt: 文字を出すときだけ {mode, fingers, fingerOf, reserve, extraTop, extraBot, extraGap}。出さないときは null。
+//   mode: ドレミ/CDE(出さないなら null)。fingers: 指番号を出すか。fingerOf(音)→指(0=なし)。
+//   reserve=true(五線譜だけの画面): 文字の分の横の間隔と上下・段の間の余白を取り、全部の和音に出せるようにする。
+//   reserve=false(両方の画面): 楽譜は小さくしたくないので余白は取らず、鳴っている和音のドレミだけ出す。
 function layoutStaff(M,zoom,labOpt=null){
   const K=6*zoom;                                   // 4分音符1つあたりの横幅
   const SW=ENG.stem;
@@ -836,8 +840,9 @@ function layoutStaff(M,zoom,labOpt=null){
     co.clefW=co.clefs.length?gW("gClef")*0.72+0.5:0; w+=co.clefW;
     co.left=w;
   }
-  // ドレミの積み重ね(列ごと・段ごと)。タイでつながった後ろの音は弾き直さないので書かない。
+  // 指番号とドレミの積み重ね(列ごと・段ごと)。タイでつながった後ろの音は弾き直さないので書かない。
   if(labOpt){
+    const finW=widthRatio("5")*FIN_FS;
     for(const co of list){
       co.lab=new Map();
       for(const ch of co.chords){
@@ -848,9 +853,12 @@ function layoutStaff(M,zoom,labOpt=null){
         }
       }
       for(const [L,a] of co.lab){
-        if(!a.notes.length){ co.lab.delete(L); continue; }
         a.notes.sort((x,y)=>y.midi-x.midi);              // 上から高い順
-        a.w=Math.max(...a.notes.map(n=>partsRatio(labelParts(n,labOpt.mode))))*LAB_FS;
+        a.fin=labOpt.fingers?a.notes.filter(n=>labOpt.fingerOf(n)>0):[];
+        a.wLab=(labOpt.mode&&a.notes.length)?Math.max(...a.notes.map(n=>partsRatio(labelParts(n,labOpt.mode))))*LAB_FS:0;
+        a.wFin=a.fin.length?finW:0;
+        a.w=Math.max(a.wLab,a.wFin);
+        if(!a.w) co.lab.delete(L);
       }
     }
   }
@@ -896,15 +904,16 @@ function layoutStaff(M,zoom,labOpt=null){
     L.topExt=clamp((pmax-8)/2+0.5+(L.tupUp?1.4:0),1.6,7.5)+(L.oct8.some(o=>o.n<0)?1.6:0);
     L.botExt=clamp(-pmin/2+0.5+(L.tupDown?1.4:0),1.6,7.5)+(L.oct8.some(o=>o.n>0)?1.6:0);
   }
-  if(labOpt){                                       // ドレミを積む分の余白(1回目の配置で測った分)
+  if(labOpt){                                       // 文字を積む分の余白(1回目の配置で測った分)
     lanes[0].topExt+=labOpt.extraTop||0;
     lanes[lanes.length-1].botExt+=labOpt.extraBot||0;
   }
+  const exGap=(labOpt&&labOpt.extraGap)||[];
   let yy=lanes[0].topExt+0.9;                           // 一番上は小節番号の分を少し空ける
   lanes.forEach((L,i)=>{
     L.idx=i; L.nLanes=lanes.length;
     L.y=yy; yy+=4;
-    yy+=(i+1<lanes.length)?clamp(L.botExt+lanes[i+1].topExt,4.6,13):L.botExt;
+    yy+=(i+1<lanes.length)?clamp(L.botExt+lanes[i+1].topExt,4.6,13)+(exGap[i+1]||0):L.botExt;
   });
   const height=yy+0.3;
   const Yp=(L,p)=>L.y+4-p/2;
@@ -1117,8 +1126,8 @@ function layoutStaff(M,zoom,labOpt=null){
   els.sort((a,b)=>a.x0-b.x0);
   let maxW=0; for(const e of els) maxW=Math.max(maxW,e.x1-e.x0);
 
-  // ---- ドレミの積み重ねの縦位置 ----
-  // 音符・符尾・連桁・加線などより外側に置く(右手=上の段は上へ、左手=一番下の段は下へ)。
+  // ---- 指番号とドレミの積み重ねの縦位置 ----
+  // 音符・符尾・連桁・加線などより外側に置く(どの段も 指番号=上、ドレミ=下)。
   // 和音の音は高い順に上から1行ずつ並べるので、文字どうしも楽譜の記号とも重ならない。
   let stacks=null;
   if(labOpt){
@@ -1152,30 +1161,40 @@ function layoutStaff(M,zoom,labOpt=null){
         default: return null;                         // 小節線・小節番号・拍子は対象外
       }
     };
+    // 段 L の [xa,xb] で、記号の一番外側(above=上側 / 下側)。少なくとも五線の外に出す。
+    const skyline=(L,xa,xb,above)=>{
+      let edge=above?L.y-0.5:L.y+4+0.5;
+      let lo2=0,hi2=els.length; const from=xa-maxW;
+      while(lo2<hi2){ const m=(lo2+hi2)>>1; if(els[m].x0<from) lo2=m+1; else hi2=m; }
+      for(let i=lo2;i<els.length;i++){
+        const e=els[i]; if(e.x0>xb) break; if(e.x1<xa) continue;
+        const ext=extent(e,xa,xb); if(!ext) continue;
+        if((laneOfEl(e)||laneOfY((ext[0]+ext[1])/2))!==L) continue;
+        edge=above?Math.min(edge,ext[0]-0.35):Math.max(edge,ext[1]+0.35);
+      }
+      for(const e of longEls){                         // 8va などの線
+        if(e.x1<xa||e.x0>xb||laneOfY(e.y)!==L) continue;
+        const onSign=xa<e.x0+gW(e.g)*0.8+0.2;          // 「8va」の文字の所は線より背が高い
+        edge=above?Math.min(edge,e.y-(onSign?1.85:1.35)):Math.max(edge,e.y+0.95);
+      }
+      return edge;
+    };
     stacks=[];
     for(const co of list){
       if(!co.lab) continue;
       for(const [L,a] of co.lab){
-        const cx=co.x+(a.hw||1.18)/2, xa=cx-a.w/2-0.15, xb=cx+a.w/2+0.15;
-        const above=!(nL>=2&&L.idx===nL-1);
-        let edge=above?L.y-0.5:L.y+4+0.5;             // 少なくとも五線の外に出す
-        let lo2=0,hi2=els.length; const from=xa-maxW;
-        while(lo2<hi2){ const m=(lo2+hi2)>>1; if(els[m].x0<from) lo2=m+1; else hi2=m; }
-        for(let i=lo2;i<els.length;i++){
-          const e=els[i]; if(e.x0>xb) break; if(e.x1<xa) continue;
-          const ext=extent(e,xa,xb); if(!ext) continue;
-          if((laneOfEl(e)||laneOfY((ext[0]+ext[1])/2))!==L) continue;
-          edge=above?Math.min(edge,ext[0]-0.35):Math.max(edge,ext[1]+0.35);
+        const cx=co.x+(a.hw||1.18)/2;
+        if(a.fin.length){                              // 指番号: 音符の上
+          const edge=skyline(L,cx-a.wFin/2-0.15,cx+a.wFin/2+0.15,true), h=a.fin.length*FIN_LH;
+          stacks.push({k:"fin",x:cx,w:a.wFin,y0:edge-h,h,notes:a.fin,L,above:true});
         }
-        for(const e of longEls){                       // 8va などの線
-          if(e.x1<xa||e.x0>xb||laneOfY(e.y)!==L) continue;
-          edge=above?Math.min(edge,e.y-1.35):Math.max(edge,e.y+0.95);
+        if(a.wLab){                                    // ドレミ: 音符の下
+          const edge=skyline(L,cx-a.wLab/2-0.15,cx+a.wLab/2+0.15,false), h=a.notes.length*LAB_LH;
+          stacks.push({k:"lab",x:cx,w:a.wLab,y0:edge,h,notes:a.notes,L,above:false});
         }
-        const h=a.notes.length*LAB_LH;
-        stacks.push({x:cx,w:a.w,y0:above?edge-h:edge,h,notes:a.notes,L,above});
       }
     }
-    // 積み重ねが段の外の余白からはみ出すなら、その分だけ余白を広げてもう一度配置する(2回目で確定)
+    // 積み重ねが段の外の余白や段の間からはみ出すなら、その分だけ広げてもう一度配置する(2回目で確定)
     if(labOpt.reserve&&!labOpt.pass2){
       const L0=lanes[0], Ln=lanes[nL-1];
       let needTop=0, needBot=0;
@@ -1184,8 +1203,43 @@ function layoutStaff(M,zoom,labOpt=null){
         if(!s.above&&s.L===Ln) needBot=Math.max(needBot,s.y0+s.h-(Ln.y+4));
       }
       const exT=Math.max(0,needTop+1.0-L0.topExt), exB=Math.max(0,needBot+0.15-Ln.botExt);
-      if(exT>0.01||exB>0.01)
-        return layoutStaff(M,zoom,{...labOpt,extraTop:(labOpt.extraTop||0)+exT,extraBot:(labOpt.extraBot||0)+exB,pass2:true});
+      // 段の間: 上の段の下側(ドレミ・記号)と下の段の上側(指番号・記号)を横位置ごとに比べ、
+      // 文字がある所で足りない分だけ広げる(記号どうしの間隔はこれまでどおり)
+      const exG=[0]; let anyG=false;
+      const BW=0.5, bin=x=>Math.floor(x/BW);
+      for(let i=1;i<nL;i++){
+        const A=lanes[i-1], B=lanes[i], down=new Map(), up=new Map(), hit=new Set();
+        const put=(m,x0,x1,v,isText)=>{ for(let b=bin(x0);b<=bin(x1);b++){ if(!(m.get(b)>=v)) m.set(b,v); if(isText) hit.add(b); } };
+        for(const s of stacks){
+          if(s.L===A&&!s.above) put(down,s.x-s.w/2-0.2,s.x+s.w/2+0.2,s.y0+s.h-(A.y+4),true);
+          if(s.L===B&&s.above) put(up,s.x-s.w/2-0.2,s.x+s.w/2+0.2,B.y-s.y0,true);
+        }
+        if(!hit.size){ exG[i]=0; continue; }
+        for(const e of els){
+          if(e.k==="beam"){                            // 斜めの連桁は細かく区切って測る
+            for(let b=bin(e.x0);b<=bin(e.x1);b++){
+              const ext=extent(e,b*BW,(b+1)*BW); if(!ext) continue;
+              const ln=laneOfEl(e)||laneOfY((ext[0]+ext[1])/2);
+              if(ln===A&&ext[1]>A.y+4) put(down,b*BW,b*BW,ext[1]-(A.y+4),false);
+              if(ln===B&&ext[0]<B.y) put(up,b*BW,b*BW,B.y-ext[0],false);
+            }
+            continue;
+          }
+          const ext=extent(e,e.x0,e.x1); if(!ext) continue;
+          const ln=laneOfEl(e)||laneOfY((ext[0]+ext[1])/2);
+          if(ln===A&&ext[1]>A.y+4) put(down,e.x0,e.x1,ext[1]-(A.y+4),false);
+          if(ln===B&&ext[0]<B.y) put(up,e.x0,e.x1,B.y-ext[0],false);
+        }
+        let need=0;
+        for(const b of hit) need=Math.max(need,(down.get(b)||0)+(up.get(b)||0)+0.6);
+        exG[i]=Math.max(0,need-(B.y-(A.y+4)));
+        if(exG[i]>0.01) anyG=true;
+      }
+      if(exT>0.01||exB>0.01||anyG){
+        const prevG=labOpt.extraGap||[];
+        return layoutStaff(M,zoom,{...labOpt,extraTop:(labOpt.extraTop||0)+exT,extraBot:(labOpt.extraBot||0)+exB,
+          extraGap:exG.map((g,i)=>(prevG[i]||0)+(g||0)),pass2:true});
+      }
     }
     stacks.sort((a,b)=>a.x-b.x);
   }
@@ -1210,7 +1264,8 @@ function layoutStaff(M,zoom,labOpt=null){
     L.clefMarks=L.clefs.map((cl,i)=>({x:i===0?-Infinity:(cols.get(Math.round(cl.q*1e5))?.clefX??colX(cl.q)??Infinity),cl}));
     L.keyMarks=L.keys.map((k,i)=>({x:i===0?-Infinity:(cols.get(Math.round(k.q*1e5))?.keyX??colX(k.q)??Infinity),k}));
   }
-  return {els,longEls,maxW,height,mapT,mapX,v0,v1,endX,stickyBase,braced,K,lanes,stacks,_sw:null,_swT:0};
+  return {els,longEls,maxW,height,mapT,mapX,v0,v1,endX,stickyBase,braced,K,lanes,stacks,
+    fingerOf:(labOpt&&labOpt.fingers&&labOpt.fingerOf)||null,_sw:null,_swT:0};
 }
 
 function staffXAt(Lay,t){
@@ -1224,15 +1279,28 @@ function staffXAt(Lay,t){
 function staffLayout(){
   const s=state.song;
   if(!s||!s.staff||s.staff.error) return null;
-  // ドレミを出すかどうか(と CDE/ドレミ)で文字の幅が変わるので、配置もそれごとに作り直す
+  // ドレミ(と CDE/ドレミ)・指番号を出すかどうかで文字の場所と幅が変わるので、配置もそれごとに作り直す。
+  // 指番号を五線譜に書くのは五線譜だけの画面(両方の画面では鍵盤の数字を見る)。
   const mode=state.staffLabel==="off"?null:(state.labelMode==="abc"?"abc":"doremi");
   const reserve=state.viewMode==="staff";
-  const key=state.staffZoom+"|"+(mode||"off")+"|"+reserve;
+  const fingers=reserve&&state.fingers;
+  const key=state.staffZoom+"|"+(mode||"off")+"|"+reserve+"|"+fingers;
   if(!s._lay||s._layKey!==key){
-    try{ s._lay=layoutStaff(s.staff,state.staffZoom,mode?{mode,reserve,extraTop:0,extraBot:0}:null); s._layKey=key; }
+    const opt=(mode||fingers)?{mode,fingers,fingerOf:fingerLookup(s),reserve,extraTop:0,extraBot:0,extraGap:null}:null;
+    try{ s._lay=layoutStaff(s.staff,state.staffZoom,opt); s._layKey=key; }
     catch(e){ console.error(e); s.staff={error:String(e&&e.message||e)}; s._lay=null; return null; }
   }
   return s._lay;
+}
+// 五線譜の音 → 自動で付けた指番号(降ってくる鍵盤と同じもの)。手・高さ・鳴る時刻で引く。
+const fingerKey=(ck,midi,t)=>((ck||0)%2)+"|"+midi+"|"+Math.round(t*1000);
+function fingerLookup(s){
+  if(!s._fmap){
+    s._fmap=new Map();
+    for(const n of s.notes||[]) if(n.finger) s._fmap.set(fingerKey(n.colorKey,n.midi,n.t),n.finger);
+  }
+  const m=s._fmap;
+  return n=>(n.t==null||n.midi==null)?0:(m.get(fingerKey(n.colorKey,n.midi,n.t))||0);
 }
 
 // ---------- 描画 ----------
@@ -1457,16 +1525,21 @@ function drawStaff(top,h,now,met){
   c.fillStyle="rgba(232,70,90,0.10)"; c.fillRect(php-S*0.7,ya,S*1.4,yb-ya);
   c.strokeStyle=HIT; c.lineWidth=2;
   c.beginPath(); c.moveTo(php,ya); c.lineTo(php,yb); c.stroke();
-  // ドレミ: 和音ごとに縦に積んだもの(配置は layoutStaff で決めてある)
-  if(showLabels&&Lay.stacks){
-    const fs=clamp(S*LAB_FS,8,17), mode=state.labelMode==="abc"?"abc":"doremi";
-    // 「常に」は五線譜だけの画面のとき。両方の画面では鳴っている和音だけに出す。
-    const always=state.staffLabel==="always"&&state.viewMode==="staff", sk=Lay.stacks;
+  // 指番号(音符の上)とドレミ(音符の下): 和音ごとに縦に積んだもの(配置は layoutStaff で決めてある)
+  if(Lay.stacks){
+    const staffOnly=state.viewMode==="staff";
+    const fs=clamp(S*LAB_FS,8,17), fsF=clamp(S*FIN_FS,8.5,20), mode=state.labelMode==="abc"?"abc":"doremi";
+    // ドレミの「常に」は五線譜だけの画面のとき。両方の画面では鳴っている和音だけに出す。
+    // 指番号は先を読めるように、これから弾く音にもずっと出す(弾き終わった音は薄く)。
+    const always=state.staffLabel==="always"&&staffOnly, sk=Lay.stacks;
+    const showFin=staffOnly&&state.fingers;
     let a0=0,a1=sk.length;
     while(a0<a1){ const m=(a0+a1)>>1; if(sk[m].x+sk[m].w<wL) a0=m+1; else a1=m; }
     for(let i=a0;i<sk.length;i++){
       const s=sk[i];
       if(s.x-s.w>wR) break;
+      const fin=s.k==="fin";
+      if(fin?(!showFin||!showHand(s.notes[0])):!showLabels) continue;
       let on=false, past=true, lastEnd=-Infinity;
       for(const n of s.notes){
         if(n.t==null) continue;
@@ -1476,18 +1549,30 @@ function drawStaff(top,h,now,met){
         lastEnd=Math.max(lastEnd,end);
       }
       let a;
-      if(always) a=past?0.45:1;
+      if(fin) a=past?0.4:1;
+      else if(always) a=past?0.45:1;
       else if(on) a=1;
       else if(past&&now-lastEnd<0.6) a=1-(now-lastEnd)/0.6;
       else continue;
       c.globalAlpha=a;
-      const lh=fs*1.12, ht=lh*s.notes.length;
-      let py=Y(s.y0);                                   // 帯からはみ出すときは内側へずらす
-      py=Math.min(Math.max(py,top+2),top+h-2-ht);
-      s.notes.forEach((n,k)=>{
-        const p=labelParts(n,mode); if(!p) return;
-        paintLabel(p,X(s.x),py+lh*(k+0.5),fs,COLORS[n.colorKey%COLORS.length].lite,HALO);
-      });
+      const cx=X(s.x);
+      if(fin){
+        // 音符の側(下端)を基準に上へ積む。帯からはみ出すときは内側へずらす。
+        const lh=fsF*1.02, ht=lh*s.notes.length;
+        const py=Math.max(Y(s.y0+s.h)-ht,top+2);
+        s.notes.forEach((n,k)=>{
+          const f=Lay.fingerOf?Lay.fingerOf(n):0; if(!f) return;
+          stampDigit(String(f),cx,py+lh*(k+0.5)+fsF*0.04,fsF,COLORS[n.colorKey%COLORS.length].fill);
+        });
+      }else{
+        // 音符の側(上端)を基準に下へ積む
+        const lh=fs*1.12, ht=lh*s.notes.length;
+        const py=Math.min(Y(s.y0),top+h-2-ht);
+        s.notes.forEach((n,k)=>{
+          const p=labelParts(n,mode); if(!p) return;
+          stampLabel(p,cx,py+lh*(k+0.5),fs,COLORS[n.colorKey%COLORS.length].lite);
+        });
+      }
     }
     c.globalAlpha=1;
   }
@@ -2283,21 +2368,48 @@ function labelParts(n,mode){
 }
 const partsRatio=p=>widthRatio(p.base)+(p.acc?widthRatio(p.acc)*ACC:0);
 
-// (cx,cy)を中心に、基音+臨時記号を1つの塊として描く
-function paintLabel(p,cx,cy,fs,color,halo){
+// (cx,cy)を中心に、基音+臨時記号を1つの塊として描く(g: 描く先。省略時は画面)
+function paintLabel(p,cx,cy,fs,color,halo,g=c){
   const wb=widthRatio(p.base)*fs, wa=p.acc?widthRatio(p.acc)*fs*ACC:0;
   let x=cx-(wb+wa)/2;
-  c.textAlign="left"; c.textBaseline="middle";
-  if(halo){ c.lineWidth=Math.max(1.8,fs*0.22); c.lineJoin="round"; c.strokeStyle=halo; }
-  c.font=fontOf(fs);
-  if(halo) c.strokeText(p.base,x,cy);
-  c.fillStyle=color; c.fillText(p.base,x,cy);
+  g.textAlign="left"; g.textBaseline="middle";
+  if(halo){ g.lineWidth=Math.max(1.8,fs*0.22); g.lineJoin="round"; g.strokeStyle=halo; }
+  g.font=fontOf(fs);
+  if(halo) g.strokeText(p.base,x,cy);
+  g.fillStyle=color; g.fillText(p.base,x,cy);
   if(p.acc){
-    c.font=fontOf(fs*ACC);
+    g.font=fontOf(fs*ACC);
     const ay=cy-fs*0.24;
-    if(halo) c.strokeText(p.acc,x+wb,ay);
-    c.fillStyle=color; c.fillText(p.acc,x+wb,ay);
+    if(halo) g.strokeText(p.acc,x+wb,ay);
+    g.fillStyle=color; g.fillText(p.acc,x+wb,ay);
   }
+}
+// 五線譜の指番号・ドレミはたくさん並ぶので、縁取り付きの文字を一度だけ小さな画像に描いて使い回す
+// (毎フレーム縁取り文字を描くとスマホで重くなるため)。位置は画面の画素に合わせてにじまないようにする。
+const _stamps=new Map();
+function stampText(key,w,h,paint,cx,cy){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  let s=_stamps.get(key);
+  if(!s||s.dpr!==dpr){
+    if(_stamps.size>800) _stamps.clear();
+    const cv=document.createElement("canvas");
+    cv.width=Math.max(1,Math.ceil(w*dpr)); cv.height=Math.max(1,Math.ceil(h*dpr));
+    const g=cv.getContext("2d"); g.scale(dpr,dpr); paint(g,w/2,h/2);
+    s={cv,w:cv.width/dpr,h:cv.height/dpr,dpr}; _stamps.set(key,s);
+  }
+  c.drawImage(s.cv,Math.round((cx-s.w/2)*dpr)/dpr,Math.round((cy-s.h/2)*dpr)/dpr,s.w,s.h);
+}
+function stampLabel(p,cx,cy,fs,color){
+  const w=partsRatio(p)*fs+fs*0.5, h=fs*1.5;
+  stampText("L|"+p.base+"|"+(p.acc||"")+"|"+color+"|"+fs.toFixed(2),w,h,(g,x,y)=>paintLabel(p,x,y,fs,color,HALO,g),cx,cy);
+}
+function stampDigit(d,cx,cy,fs,color){
+  const w=fs*1.05, h=fs*1.4;
+  stampText("D|"+d+"|"+color+"|"+fs.toFixed(2),w,h,(g,x,y)=>{
+    g.font=fontOf(fs); g.textAlign="center"; g.textBaseline="middle";
+    g.lineWidth=Math.max(2,fs*0.24); g.lineJoin="round"; g.strokeStyle=HALO; g.strokeText(d,x,y);
+    g.fillStyle=color; g.fillText(d,x,y);
+  },cx,cy);
 }
 
 // 既に置いたラベルの矩形(毎フレームクリア)。重なりを防ぐために使う。
