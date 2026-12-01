@@ -1854,7 +1854,9 @@ function fgSpanCost(a,b,span,chord){
 }
 // 単音→単音のつながりの無理(p は「右手の向き」にそろえた音の高さ)
 // 手の幅を超える跳躍は「手ごと移動する」しかないので、どの指でも同じくらいの手間として上限をかける。
-function fgStep(pa,fa,pb,fb,ma,mb){
+// ただし旋律が切れ目なく(conn=1)近い音へ進むのに手ごと飛ぶのは不自然
+// (例: ラ♭を2の指 → すぐ下のソを5の指 = 指をまたぐ無理な動き)なので、近い音ほど手間を大きくする。
+function fgStep(pa,fa,pb,fb,ma,mb,conn=0){
   const d=Math.abs(pb-pa);
   let c;
   if(fa===fb) c=pa===pb?0:3.5+0.4*d;                       // 同じ指で別の鍵へ = いったん離して移動
@@ -1869,7 +1871,7 @@ function fgStep(pa,fa,pb,fb,ma,mb){
     if(fa===3&&fb===4&&pb>pa) c+=0.8;                        // 3→4は動きにくい
     if(pa===pb) c+=0.6;                                      // 同じ鍵は同じ指で弾く方が楽
   }
-  return Math.min(c,5+0.15*d);                               // 跳躍として手ごと移す場合の手間
+  return Math.min(c,5+0.15*d+conn*Math.max(0,12-d)*0.9);     // 跳躍として手ごと移す場合の手間
 }
 // 1つの手について指番号を決める
 function fingerHand(hn,rightHand){
@@ -1927,6 +1929,9 @@ function fingerHand(hn,rightHand){
       const relEnd=released.length?Math.max(...released.map(n=>n.t+n.d)):prev.t;
       const gap=Math.max(T-relEnd,0), span=T-prev.t;
       const lam=Math.max(0.25,Math.min(1,1-0.75*(Math.max(gap,span*0.35)-0.1)/0.6));
+      // 旋律が切れ目なく続く度合い(休みがあれば手を置き直せる)。どちらかが単音のときに見る。
+      // 和音→和音は(3度の連続などで)手ごとずらすのが普通なので対象外。
+      const conn=(released.length===1||fresh.length===1)?Math.max(0,Math.min(1,1-(gap-0.05)/0.45)):0;
       cur.forEach((st,si)=>{
         const fOf=new Map(); st.fs.forEach((f,i)=>fOf.set(ids[i],f));
         let best=Infinity, arg=-1;
@@ -1941,7 +1946,7 @@ function fingerHand(hn,rightHand){
             const pairs=[[rs[0],ns[0]]];
             if(rs.length>1||ns.length>1) pairs.push([rs[rs.length-1],ns[ns.length-1]]);
             let tc=0;
-            for(const [a,b] of pairs) tc+=fgStep(P(a.midi),pf.get(a),P(b.midi),fOf.get(b),a.midi,b.midi);
+            for(const [a,b] of pairs) tc+=fgStep(P(a.midi),pf.get(a),P(b.midi),fOf.get(b),a.midi,b.midi,conn);
             tc/=pairs.length;
             // 同じ鍵をもう一度弾く音は同じ指で
             for(const b of fresh){ const a=released.find(x=>x.midi===b.midi); if(a&&pf.get(a)!==fOf.get(b)) tc+=1.0; }
